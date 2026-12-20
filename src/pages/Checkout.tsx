@@ -47,6 +47,7 @@ export default function Checkout() {
   const [placing, setPlacing] = useState(false);
   const [orderId, setOrderId] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
+  const [waBlocked, setWaBlocked] = useState(false);
 
   const [couponInput, setCouponInput] = useState('');
   const [coupon, setCoupon] = useState<Coupon | null>(null);
@@ -110,6 +111,10 @@ export default function Checkout() {
     }
     if (!validate()) return;
 
+    // Browsers only allow a window to open synchronously inside the tap,
+    // so claim the window NOW and aim it at WhatsApp after saving.
+    const waWindow = window.open('', '_blank');
+
     setPlacing(true);
     // The database fills user_id automatically from the signed-in session;
     // guests (not signed in) get a null owner, which our policies allow.
@@ -135,6 +140,7 @@ export default function Checkout() {
 
     setPlacing(false);
     if (error || !data) {
+      waWindow?.close();
       setOrderError('We could not place your order. Please try again in a moment.');
       return;
     }
@@ -151,8 +157,13 @@ export default function Checkout() {
       form.address.trim(),
       grandTotal
     );
-    const win = window.open(url, '_blank', 'noopener,noreferrer');
-    if (!win) window.location.href = url; // popup blocked → open in same tab
+    if (waWindow) {
+      waWindow.location.href = url;
+    } else {
+      // Window was blocked: remember it and the confirmation screen
+      // offers an "Open WhatsApp Again" button.
+      setWaBlocked(true);
+    }
   };
 
   /* ------------------------ Order confirmation ------------------------ */
@@ -175,6 +186,11 @@ export default function Checkout() {
             {payment === 'cod' && ' · Pay ₹' + grandTotal + ' on delivery'}
             {payment === 'card' && ' · Our team will share a secure payment link shortly'}
           </p>
+          {waBlocked && (
+            <p className="mt-4 text-sm text-stone-600">
+              Your browser blocked the automatic WhatsApp window — tap the button below to send your order.
+            </p>
+          )}
           <a
             href={
               'https://wa.me/919621342296?text=' +
