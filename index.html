@@ -10,6 +10,12 @@
     />
     <meta name="keywords" content="pizza restaurant, veg pizza, pizza delivery, Unique Bite, pizza outlet, Bengaluru pizza" />
     <meta name="theme-color" content="#064e3b" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Unique Bite" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/icon-192.png" />
     <meta property="og:title" content="Unique Bite Restaurant | Pizza Outlet" />
     <meta property="og:description" content="A Little Slice of Happiness — freshly made, always loved. Order your favourite pizza now." />
     <meta property="og:type" content="website" />
@@ -31,5 +37,12 @@
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('/sw.js');
+        });
+      }
+    </script>
   </body>
 </html>
