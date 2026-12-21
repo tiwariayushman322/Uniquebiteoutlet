@@ -22,6 +22,26 @@ interface FormState {
 
 const EMPTY: FormState = { name: '', phone: '', email: '', address: '', notes: '' };
 
+function normalizePhone(value: string): string {
+  const digits = value.replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  return digits;
+}
+
+function getOrderErrorMessage(error: { code?: string; message?: string }): string {
+  if (error.code === '42501') {
+    return 'We could not save the order because the ordering service rejected the request. Please try again.';
+  }
+  if (error.code === '23514') {
+    return 'Some order details were not accepted. Please review the form and try again.';
+  }
+  if (error.message?.toLowerCase().includes('fetch')) {
+    return 'We could not reach the ordering service. Check your internet connection and try again.';
+  }
+  return 'We could not save your order right now. Please try again in a moment.';
+}
+
 /** Builds the WhatsApp order message for the given order reference. */
 function waUrlFor(orderRef: string, items: { name: string; size: string; qty: number }[], name: string, phone: string, address: string, total: number): string {
   const itemLines = items
@@ -95,7 +115,7 @@ export default function Checkout() {
   const validate = (): boolean => {
     const er: Partial<FormState> = {};
     if (form.name.trim().length < 2) er.name = 'Please tell us your name.';
-    if (!/^[6-9]\d{9}$/.test(form.phone.replace(/\s/g, ''))) er.phone = 'Enter a valid 10-digit Indian mobile number.';
+    if (!/^[6-9]\d{9}$/.test(normalizePhone(form.phone))) er.phone = 'Enter a valid 10-digit Indian mobile number.';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) er.email = 'Enter a valid email address.';
     if (form.address.trim().length < 10) er.address = 'Please enter your full delivery address.';
     setErrors(er);
@@ -114,15 +134,18 @@ export default function Checkout() {
     // Browsers only allow a window to open synchronously inside the tap,
     // so claim the window NOW and aim it at WhatsApp after saving.
     const waWindow = window.open('', '_blank');
+    const orderIdForSubmission = crypto.randomUUID();
+    const normalizedPhone = normalizePhone(form.phone);
 
     setPlacing(true);
     // The database fills user_id automatically from the signed-in session;
     // guests (not signed in) get a null owner, which our policies allow.
-    const { data, error } = await supabase
+    const { error } = await supabase
       .from('orders')
       .insert({
+        id: orderIdForSubmission,
         customer_name: form.name.trim(),
-        phone: form.phone,
+        phone: normalizedPhone,
         email: form.email.trim(),
         address: form.address.trim(),
         notes: form.notes.trim() || null,
@@ -134,18 +157,16 @@ export default function Checkout() {
         // Card payments are marked "awaiting_payment" until the Stripe
         // account is connected; COD orders are "pay_on_delivery".
         payment_status: payment === 'card' ? 'awaiting_payment' : 'pay_on_delivery',
-      })
-      .select('id')
-      .maybeSingle();
+      });
 
     setPlacing(false);
-    if (error || !data) {
+    if (error) {
       waWindow?.close();
-      setOrderError('We could not place your order. Please try again in a moment.');
+      setOrderError(getOrderErrorMessage(error));
       return;
     }
-    const orderRef = data.id.slice(0, 8).toUpperCase();
-    setOrderId(data.id);
+    const orderRef = orderIdForSubmission.slice(0, 8).toUpperCase();
+    setOrderId(orderIdForSubmission);
     clear();
 
     // Send the order straight to our WhatsApp with all details pre-filled
@@ -153,7 +174,7 @@ export default function Checkout() {
       orderRef,
       lines.map((l) => ({ name: l.name, size: l.size, qty: l.qty })),
       form.name.trim(),
-      form.phone,
+      normalizedPhone,
       form.address.trim(),
       grandTotal
     );
