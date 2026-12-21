@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ShoppingBag, Trash2, Banknote, CreditCard, ShieldCheck, Loader2,
@@ -29,38 +29,17 @@ function normalizePhone(value: string): string {
   return digits;
 }
 
-function getOrderErrorMessage(error: unknown): string {
-  const details = error as { code?: unknown; message?: unknown };
-  const code = typeof details?.code === 'string' ? details.code : '';
-  const message = typeof details?.message === 'string' ? details.message.toLowerCase() : '';
-
-  if (code === '42501') {
+function getOrderErrorMessage(error: { code?: string; message?: string }): string {
+  if (error.code === '42501') {
     return 'We could not save the order because the ordering service rejected the request. Please try again.';
   }
-  if (code === '23514') {
+  if (error.code === '23514') {
     return 'Some order details were not accepted. Please review the form and try again.';
   }
-  if (message.includes('fetch') || message.includes('network')) {
+  if (error.message?.toLowerCase().includes('fetch')) {
     return 'We could not reach the ordering service. Check your internet connection and try again.';
   }
   return 'We could not save your order right now. Please try again in a moment.';
-}
-
-function createOrderId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-
-  const bytes = new Uint8Array(16);
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
-  }
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 /** Builds the WhatsApp order message for the given order reference. */
@@ -88,7 +67,7 @@ export default function Checkout() {
   const [placing, setPlacing] = useState(false);
   const [orderId, setOrderId] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
-  const placingRef = useRef(false);
+  const [waBlocked, setWaBlocked] = useState(false);
 
   const [couponInput, setCouponInput] = useState('');
   const [coupon, setCoupon] = useState<Coupon | null>(null);
@@ -145,8 +124,6 @@ export default function Checkout() {
 
   const placeOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (placingRef.current) return;
-
     setOrderError(null);
     if (count === 0) {
       setOrderError('Your cart is empty. Add a pizza first!');
@@ -154,15 +131,18 @@ export default function Checkout() {
     }
     if (!validate()) return;
 
-    placingRef.current = true;
-    setPlacing(true);
-    const orderIdForSubmission = createOrderId();
+    // Browsers only allow a window to open synchronously inside the tap,
+    // so claim the window NOW and aim it at WhatsApp after saving.
+    const waWindow = window.open('', '_blank');
+    const orderIdForSubmission = crypto.randomUUID();
     const normalizedPhone = normalizePhone(form.phone);
 
-    try {
-      // The database fills user_id automatically from the signed-in session;
-      // guests (not signed in) get a null owner, which the existing policy allows.
-      const { error } = await supabase.from('orders').insert({
+    setPlacing(true);
+    // The database fills user_id automatically from the signed-in session;
+    // guests (not signed in) get a null owner, which our policies allow.
+    const { error } = await supabase
+      .from('orders')
+      .insert({
         id: orderIdForSubmission,
         customer_name: form.name.trim(),
         phone: normalizedPhone,
@@ -179,31 +159,31 @@ export default function Checkout() {
         payment_status: payment === 'card' ? 'awaiting_payment' : 'pay_on_delivery',
       });
 
-      if (error) {
-        setOrderError(getOrderErrorMessage(error));
-        return;
-      }
-
-      const orderRef = orderIdForSubmission.slice(0, 8).toUpperCase();
-      const url = waUrlFor(
-        orderRef,
-        lines.map((l) => ({ name: l.name, size: l.size, qty: l.qty })),
-        form.name.trim(),
-        normalizedPhone,
-        form.address.trim(),
-        grandTotal
-      );
-
-      // The confirmation state is set only after Supabase confirms the insert.
-      // Use the current tab so no blank popup can replace the checkout page.
-      setOrderId(orderIdForSubmission);
-      clear();
-      window.location.assign(url);
-    } catch (error: unknown) {
+    setPlacing(false);
+    if (error) {
+      waWindow?.close();
       setOrderError(getOrderErrorMessage(error));
-    } finally {
-      placingRef.current = false;
-      setPlacing(false);
+      return;
+    }
+    const orderRef = orderIdForSubmission.slice(0, 8).toUpperCase();
+    setOrderId(orderIdForSubmission);
+    clear();
+
+    // Send the order straight to our WhatsApp with all details pre-filled
+    const url = waUrlFor(
+      orderRef,
+      lines.map((l) => ({ name: l.name, size: l.size, qty: l.qty })),
+      form.name.trim(),
+      normalizedPhone,
+      form.address.trim(),
+      grandTotal
+    );
+    if (waWindow) {
+      waWindow.location.href = url;
+    } else {
+      // Window was blocked: remember it and the confirmation screen
+      // offers an "Open WhatsApp Again" button.
+      setWaBlocked(true);
     }
   };
 
@@ -227,6 +207,11 @@ export default function Checkout() {
             {payment === 'cod' && ' · Pay ₹' + grandTotal + ' on delivery'}
             {payment === 'card' && ' · Our team will share a secure payment link shortly'}
           </p>
+          {waBlocked && (
+            <p className="mt-4 text-sm text-stone-600">
+              Your browser blocked the automatic WhatsApp window — tap the button below to send your order.
+            </p>
+          )}
           <a
             href={
               'https://wa.me/919621342296?text=' +
